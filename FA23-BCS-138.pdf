@@ -1,0 +1,214 @@
+%PDF-1.4
+%FAKE
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R 13 0 R 15 0 R] /Count 6 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 1473 >>
+stream
+0.04 0.10 0.18 rg 0 0 595 842 re f
+0.10 0.78 0.68 rg 42 790 6 34 re f
+BT /F1 23 Tf 60 802 Td (CSC334  |  PDC Assignment 2) Tj ET
+0.68 0.80 0.87 rg
+BT /F1 10 Tf 60 778 Td (FA23-BCS-138  -  Fall 2026  -  ZAIN ALI) Tj ET
+0.82 0.88 0.92 rg
+BT /F1 10 Tf 60 740 Td (Food-101 classification with Kaggle multi-GPU training,) Tj ET
+BT /F1 10 Tf 60 722 Td (a Flask prediction API, Docker serving, and Jenkins retraining.) Tj ET
+BT /F1 10 Tf 60 694 Td (EVIDENCE STATUS) Tj ET
+BT /F1 10 Tf 60 676 Td (This is a report template. No Kaggle run, measured score,) Tj ET
+BT /F1 10 Tf 60 658 Td (deployment, or Jenkins build is claimed as completed.) Tj ET
+BT /F1 10 Tf 60 630 Td (PIPELINE ARCHITECTURE) Tj ET
+BT /F1 10 Tf 60 612 Td (GitHub batch push - webhook - Jenkins Freestyle - Kaggle T4 x2) Tj ET
+BT /F1 10 Tf 60 594 Td (Food-101 image IDs - train/evaluate - accuracy gate) Tj ET
+BT /F1 10 Tf 60 576 Td (Improved model - checkpoint dataset + Docker Hub - cloud VM) Tj ET
+BT /F1 10 Tf 60 558 Td (REST service: GET /accuracy  |  POST /predict) Tj ET
+0.14 0.21 0.30 rg 48 476 499 50 re f
+0.10 0.78 0.68 RG 48 476 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 509 Td (01 Architecture diagram  |  PENDING - insert genuine screenshot) Tj ET
+0.14 0.21 0.30 rg 48 410 499 50 re f
+0.10 0.78 0.68 RG 48 410 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 443 Td (02 Repository and required files  |  PENDING - insert genuine screenshot) Tj ET
+0.50 0.65 0.75 rg BT /F1 9 Tf 520 28 Td (1 / 6) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 1502 >>
+stream
+0.04 0.10 0.18 rg 0 0 595 842 re f
+0.10 0.78 0.68 rg 42 790 6 34 re f
+BT /F1 23 Tf 60 802 Td (Architecture) Tj ET
+0.68 0.80 0.87 rg
+BT /F1 10 Tf 60 778 Td (Data flow and reproducibility) Tj ET
+0.82 0.88 0.92 rg
+BT /F1 10 Tf 60 740 Td (Dataset: dansbecker/food-101 \(images stay in Kaggle\).) Tj ET
+BT /F1 10 Tf 60 722 Td (Seed: 955086399. Stratified split: 70% train, 20% test,) Tj ET
+BT /F1 10 Tf 60 704 Td (10% reserved for instructor grading. No image files belong in Git.) Tj ET
+BT /F1 10 Tf 60 676 Td (Initial training uses ImageNet-pretrained ResNet-50 for 15 epochs.) Tj ET
+BT /F1 10 Tf 60 658 Td (Retraining uses the incoming batch plus up to 30,000 train IDs) Tj ET
+BT /F1 10 Tf 60 640 Td (for five epochs. Top-1 accuracy is measured only on test.txt.) Tj ET
+BT /F1 10 Tf 60 612 Td (The model API reads the same packaged model and metrics so) Tj ET
+BT /F1 10 Tf 60 594 Td (the reported version, accuracy, and prediction weights stay aligned.) Tj ET
+BT /F1 10 Tf 60 566 Td (Insert a genuine screenshot of your final system architecture.) Tj ET
+0.14 0.21 0.30 rg 48 484 499 50 re f
+0.10 0.78 0.68 RG 48 484 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 517 Td (03 Kaggle split and dataset inputs  |  PENDING - insert genuine screenshot) Tj ET
+0.14 0.21 0.30 rg 48 418 499 50 re f
+0.10 0.78 0.68 RG 48 418 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 451 Td (04 First training run and GPU count  |  PENDING - insert genuine screenshot) Tj ET
+0.50 0.65 0.75 rg BT /F1 9 Tf 520 28 Td (2 / 6) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 1506 >>
+stream
+0.04 0.10 0.18 rg 0 0 595 842 re f
+0.10 0.78 0.68 rg 42 790 6 34 re f
+BT /F1 23 Tf 60 802 Td (Jenkins) Tj ET
+0.68 0.80 0.87 rg
+BT /F1 10 Tf 60 778 Td (Freestyle job and automatic retraining) Tj ET
+0.82 0.88 0.92 rg
+BT /F1 10 Tf 60 740 Td (Configure GitHub SCM and -GitHub hook trigger for GITScm polling-.) Tj ET
+BT /F1 10 Tf 60 722 Td (Webhook: http://<jenkins-ip>:8080/github-webhook/) Tj ET
+BT /F1 10 Tf 60 704 Td (Use an Execute shell build step with scripts/jenkins-build.sh.) Tj ET
+BT /F1 10 Tf 60 676 Td (Store Kaggle JSON, Docker Hub token, VM host/user/SSH key,) Tj ET
+BT /F1 10 Tf 60 658 Td (and APP_URL as Jenkins credentials or masked environment values.) Tj ET
+BT /F1 10 Tf 60 640 Td (The script uploads only the changed batch, runs Kaggle, checks the) Tj ET
+BT /F1 10 Tf 60 622 Td (new accuracy against the live app, and deploys only an improvement.) Tj ET
+BT /F1 10 Tf 60 594 Td (Configure Jenkins anonymous read access only as required by the) Tj ET
+BT /F1 10 Tf 60 576 Td (course, on a dedicated server with no unrelated jobs or secrets.) Tj ET
+0.14 0.21 0.30 rg 48 494 499 50 re f
+0.10 0.78 0.68 RG 48 494 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 527 Td (05 Freestyle SCM and webhook trigger  |  PENDING - insert genuine screenshot) Tj ET
+0.14 0.21 0.30 rg 48 428 499 50 re f
+0.10 0.78 0.68 RG 48 428 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 461 Td (06 Execute shell build step  |  PENDING - insert genuine screenshot) Tj ET
+0.50 0.65 0.75 rg BT /F1 9 Tf 520 28 Td (3 / 6) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 1382 >>
+stream
+0.04 0.10 0.18 rg 0 0 595 842 re f
+0.10 0.78 0.68 rg 42 790 6 34 re f
+BT /F1 23 Tf 60 802 Td (Console log) Tj ET
+0.68 0.80 0.87 rg
+BT /F1 10 Tf 60 778 Td (One complete Jenkins build) Tj ET
+0.82 0.88 0.92 rg
+BT /F1 10 Tf 60 740 Td (A real test push must start a build without manual intervention.) Tj ET
+BT /F1 10 Tf 60 722 Td (The build must end with exactly one observed result:) Tj ET
+BT /F1 10 Tf 60 704 Td (-model deployed- when measured accuracy improves, or) Tj ET
+BT /F1 10 Tf 60 686 Td (-model rejected- when it does not.) Tj ET
+BT /F1 10 Tf 60 658 Td (Capture the complete console output. Redact tokens, private keys,) Tj ET
+BT /F1 10 Tf 60 640 Td (and credential values before placing screenshots in the report.) Tj ET
+BT /F1 10 Tf 60 612 Td (No Jenkins server or build log was available when this template) Tj ET
+BT /F1 10 Tf 60 594 Td (was generated. Insert your own genuine evidence in the slots.) Tj ET
+0.14 0.21 0.30 rg 48 512 499 50 re f
+0.10 0.78 0.68 RG 48 512 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 545 Td (07 Complete successful build console  |  PENDING - insert genuine screenshot) Tj ET
+0.14 0.21 0.30 rg 48 446 499 50 re f
+0.10 0.78 0.68 RG 48 446 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 479 Td (08 Accuracy gate and deployment/rejection result  |  PENDING - insert genuine screenshot) Tj ET
+0.50 0.65 0.75 rg BT /F1 9 Tf 520 28 Td (4 / 6) Tj ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R >>
+endobj
+12 0 obj
+<< /Length 1380 >>
+stream
+0.04 0.10 0.18 rg 0 0 595 842 re f
+0.10 0.78 0.68 rg 42 790 6 34 re f
+BT /F1 23 Tf 60 802 Td (Dockerfile) Tj ET
+0.68 0.80 0.87 rg
+BT /F1 10 Tf 60 778 Td (Containerized model serving) Tj ET
+0.82 0.88 0.92 rg
+BT /F1 10 Tf 60 740 Td (Build only after Kaggle creates model.pt, classes.txt, and a) Tj ET
+BT /F1 10 Tf 60 722 Td (measured metrics.json. Publish public :latest and :build-N tags.) Tj ET
+BT /F1 10 Tf 60 704 Td (The VM serves port 8000 and restarts the container automatically.) Tj ET
+BT /F1 10 Tf 60 676 Td (GET /accuracy returns accuracy, model_version, trained_on_batch,) Tj ET
+BT /F1 10 Tf 60 658 Td (gpus, train_minutes, and student_id.) Tj ET
+BT /F1 10 Tf 60 640 Td (POST /predict accepts multipart field -image- and returns label) Tj ET
+BT /F1 10 Tf 60 622 Td (and confidence. Test against 200 images from test.txt.) Tj ET
+BT /F1 10 Tf 60 594 Td (Do not report placeholder metrics as measurements.) Tj ET
+0.14 0.21 0.30 rg 48 512 499 50 re f
+0.10 0.78 0.68 RG 48 512 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 545 Td (09 Dockerfile and Kaggle kernel metadata  |  PENDING - insert genuine screenshot) Tj ET
+0.14 0.21 0.30 rg 48 446 499 50 re f
+0.10 0.78 0.68 RG 48 446 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 479 Td (10 Live /accuracy and /predict responses  |  PENDING - insert genuine screenshot) Tj ET
+0.50 0.65 0.75 rg BT /F1 9 Tf 520 28 Td (5 / 6) Tj ET
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 12 0 R >>
+endobj
+14 0 obj
+<< /Length 1527 >>
+stream
+0.04 0.10 0.18 rg 0 0 595 842 re f
+0.10 0.78 0.68 rg 42 790 6 34 re f
+BT /F1 23 Tf 60 802 Td (Speedup) Tj ET
+0.68 0.80 0.87 rg
+BT /F1 10 Tf 60 778 Td (Measured results only) Tj ET
+0.82 0.88 0.92 rg
+BT /F1 10 Tf 60 740 Td (Record values from actual Kaggle logs after the full first run.) Tj ET
+BT /F1 10 Tf 60 712 Td (First full training \(15-20 epochs\): PENDING minutes) Tj ET
+BT /F1 10 Tf 60 694 Td (Retraining \(five epochs + evaluation\): PENDING minutes) Tj ET
+BT /F1 10 Tf 60 676 Td (Single-GPU epoch time: PENDING seconds) Tj ET
+BT /F1 10 Tf 60 658 Td (Two-GPU epoch time: PENDING seconds) Tj ET
+BT /F1 10 Tf 60 640 Td (Speedup = single-GPU epoch time / two-GPU epoch time) Tj ET
+BT /F1 10 Tf 60 612 Td (Evidence sources: Kaggle output and Jenkins console. The timing) Tj ET
+BT /F1 10 Tf 60 594 Td (values remain blank until measured in the student-s Kaggle account.) Tj ET
+BT /F1 10 Tf 60 566 Td (Final check: report - 6 pages; replace all 10 evidence slots with) Tj ET
+BT /F1 10 Tf 60 548 Td (genuine screenshots; submit as FA23-BCS-138.pdf.) Tj ET
+0.14 0.21 0.30 rg 48 466 499 50 re f
+0.10 0.78 0.68 RG 48 466 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 499 Td (11 Single-GPU and two-GPU timing comparison  |  PENDING - insert genuine screenshot) Tj ET
+0.14 0.21 0.30 rg 48 400 499 50 re f
+0.10 0.78 0.68 RG 48 400 499 50 re S
+0.88 0.93 0.96 rg BT /F1 10 Tf 60 433 Td (12 Test-set evaluation and public Docker tags  |  PENDING - insert genuine screenshot) Tj ET
+0.50 0.65 0.75 rg BT /F1 9 Tf 520 28 Td (6 / 6) Tj ET
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 14 0 R >>
+endobj
+xref
+0 16
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000154 00000 n 
+0000000224 00000 n 
+0000001749 00000 n 
+0000001875 00000 n 
+0000003429 00000 n 
+0000003555 00000 n 
+0000005113 00000 n 
+0000005239 00000 n 
+0000006674 00000 n 
+0000006802 00000 n 
+0000008235 00000 n 
+0000008363 00000 n 
+0000009943 00000 n 
+trailer
+<< /Size 16 /Root 1 0 R >>
+startxref
+10071
+%%EOF

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.kaggle/
+artifacts/
+app/model.pt
+app/classes.txt
+train.txt
+test.txt
