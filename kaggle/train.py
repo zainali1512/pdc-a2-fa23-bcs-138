@@ -13,14 +13,14 @@ Two cases, decided automatically:
 Always evaluates top-1 accuracy on test.txt (never trained on) and writes
 /kaggle/working/model.pt and /kaggle/working/metrics.json.
 """
-import os, sys, json, time, math, random, subprocess, csv, datetime
+import os, sys, json, time, math, random, subprocess, csv, datetime, queue, threading, tempfile, shutil
+from multiprocessing import get_context
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.distributed as dist
-from torch.utils.data import Dataset, DataLoader
-from torch.utils.data.distributed import DistributedSampler
 from PIL import Image
 import torchvision
 from torchvision import transforms
@@ -33,10 +33,12 @@ TRAIN_FRAC, TEST_FRAC = 0.70, 0.20
 INPUT_DIR = Path(os.environ.get("INPUT_DIR", "/kaggle/input"))
 OUT_DIR = Path(os.environ.get("OUT_DIR", "/kaggle/working"))
 FIRST_EPOCHS = int(os.environ.get("EPOCHS", "16"))      # 15-20 required
+EPOCHS_FIXED = "EPOCHS" in os.environ                   # else chosen from the 1-GPU timing (below)
+TARGET_TRAIN_MIN = float(os.environ.get("TARGET_TRAIN_MIN", "45"))   # assignment: 30-90 min
 RETRAIN_EPOCHS = int(os.environ.get("RETRAIN_EPOCHS", "5"))
 RETRAIN_SAMPLE = int(os.environ.get("RETRAIN_SAMPLE", "30000"))
 BATCH_PER_GPU = int(os.environ.get("BATCH_PER_GPU", "64"))
-WORKERS_PER_GPU = int(os.environ.get("WORKERS_PER_GPU", "2"))
+CACHE_DIR = Path(os.environ.get("CACHE_DIR", Path(tempfile.gettempdir()) / "fa23_food_cache"))
 SMOKE = os.environ.get("SMOKE") == "1"                   # tiny local test, no pretrained download
 RUN_BENCH = os.environ.get("RUN_BENCH", "1") == "1"      # 1-GPU epoch timing on first run
 FIRST_LR, RETRAIN_LR = 0.02, 0.002
@@ -116,34 +118,94 @@ def gpu_count():
         return 0
 
 
-# ----------------------------------------------------------------------------- data
-class FoodDS(Dataset):
-    def __init__(self, img_dir, items, tf, draft=False):
-        self.img_dir, self.items, self.tf, self.draft = Path(img_dir), items, tf, draft
-
-    def __len__(self):
-        return len(self.items)
-
-    def __getitem__(self, i):
-        image_id, y = self.items[i]
-        img = Image.open(self.img_dir / f"{image_id}.jpg")
-        if self.draft:                      # fast JPEG DCT down-scaling, train only
-            img.draft("RGB", (256, 256))   # 512px JPEGs decode at 1/2 scale (~3x faster)
-        return self.tf(img.convert("RGB")), y
+# ----------------------------------------------------------------------------- data: decoded uint8 cache
+# Kaggle's T4 x2 VM has only 4 vCPUs: decoding + augmenting JPEGs on the CPU every epoch
+# capped training at ~57 img/s (21 min/epoch on 1 GPU, a 2nd GPU would not help).
+# So every image is decoded ONCE into a uint8 memmap; crop/flip/jitter then run on the GPU.
+TRAIN_STORE, CROP = 240, 224          # train: 240x240 store -> random 224 crop on GPU
+_EVAL_PIL = transforms.Compose([transforms.Resize(256), transforms.CenterCrop(224)])   # = eval_tf / app
 
 
-def train_tf():
-    return transforms.Compose([
-        transforms.RandomResizedCrop(224, scale=(0.35, 1.0)),
-        transforms.RandomHorizontalFlip(),
-        transforms.ColorJitter(0.2, 0.2, 0.2),
-        transforms.ToTensor(), transforms.Normalize(MEAN, STD)])
-
-
-def eval_tf():   # identical preprocessing is used by app/main.py
+def eval_tf():   # identical preprocessing is used by app/model.py
     return transforms.Compose([
         transforms.Resize(256), transforms.CenterCrop(224),
         transforms.ToTensor(), transforms.Normalize(MEAN, STD)])
+
+
+def _decode(path, kind):
+    img = Image.open(path)
+    if kind == "eval":                        # exactly the app's PIL steps (no draft)
+        return np.asarray(_EVAL_PIL(img.convert("RGB")))
+    img.draft("RGB", (TRAIN_STORE, TRAIN_STORE))
+    img = img.convert("RGB")
+    w, h = img.size
+    sc = TRAIN_STORE / min(w, h)
+    img = img.resize((max(TRAIN_STORE, round(w * sc)), max(TRAIN_STORE, round(h * sc))), Image.BILINEAR)
+    w, h = img.size
+    l, t = (w - TRAIN_STORE) // 2, (h - TRAIN_STORE) // 2
+    return np.asarray(img.crop((l, t, l + TRAIN_STORE, t + TRAIN_STORE)))
+
+
+def _fill(a):
+    path, shape, kind, img_dir, ids, start = a
+    mm = np.memmap(path, np.uint8, "r+", shape=shape)
+    for k, iid in enumerate(ids):
+        mm[start + k] = _decode(Path(img_dir) / f"{iid}.jpg", kind)
+    mm.flush()
+    del mm
+    return len(ids)
+
+
+def build_cache(name, kind, img_dir, items):
+    """Decode `items` [(image_id, label)] once into CACHE_DIR/name.u8 (N,H,W,3 uint8)."""
+    size = TRAIN_STORE if kind == "train" else CROP
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path, shape = CACHE_DIR / f"{name}.u8", (len(items), size, size, 3)
+    np.memmap(path, np.uint8, "w+", shape=shape).flush()
+    ids = [i for i, _ in items]
+    n = os.cpu_count() or 1
+    chunk = max(1, math.ceil(len(ids) / (n * 8)))
+    jobs = [(str(path), shape, kind, str(img_dir), ids[s:s + chunk], s) for s in range(0, len(ids), chunk)]
+    t = time.time()
+    if os.name == "nt" or n == 1:
+        for j in jobs: _fill(j)
+    else:                                          # parent has no CUDA context -> fork is safe
+        with get_context("fork").Pool(n) as pool:
+            for _ in pool.imap_unordered(_fill, jobs): pass
+    log(f"cache {name}: {shape[0]} images {size}x{size} decoded in {time.time() - t:.0f}s on {n} CPUs")
+    return {"path": str(path), "shape": shape, "labels": np.array([y for _, y in items], np.int64)}
+
+
+def _batches(cache, order, bs, drop_last, pin):
+    """Background thread gathers uint8 batches from the memmap while the GPU trains."""
+    mm = np.memmap(cache["path"], np.uint8, "r", shape=cache["shape"])
+    q = queue.Queue(maxsize=6)
+    def produce():
+        stop = len(order) - bs + 1 if drop_last else len(order)
+        for s in range(0, max(stop, 0), bs):
+            idx = np.sort(order[s:s + bs])            # sorted -> sequential reads; labels follow idx
+            x = torch.from_numpy(np.ascontiguousarray(mm[idx]))
+            q.put((x.pin_memory() if pin else x, torch.from_numpy(cache["labels"][idx])))
+        q.put(None)
+    threading.Thread(target=produce, daemon=True).start()
+    while (b := q.get()) is not None:
+        yield b
+
+
+def _to_input(x, dev, train, mean, std):
+    """uint8 NHWC on host -> normalised fp tensor NCHW (channels_last) on GPU, augmenting if train."""
+    x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).float().div_(255)
+    if train:
+        n, size = x.size(0), x.size(-1)
+        off = torch.randint(0, size - CROP + 1, (n, 2)).tolist()
+        x = torch.stack([x[i, :, oy:oy + CROP, ox:ox + CROP] for i, (oy, ox) in enumerate(off)])
+        flip = torch.rand(n, 1, 1, 1, device=dev) < 0.5
+        x = torch.where(flip, x.flip(3), x)
+        bright = 1 + (torch.rand(n, 1, 1, 1, device=dev) - 0.5) * 0.4
+        contr = 1 + (torch.rand(n, 1, 1, 1, device=dev) - 0.5) * 0.4
+        m = x.mean(dim=(1, 2, 3), keepdim=True)
+        x = ((x - m) * contr + m * bright).clamp_(0, 1)
+    return ((x - mean) / std).contiguous(memory_format=torch.channels_last)
 
 
 def build_model(num_classes, pretrained):
@@ -153,6 +215,17 @@ def build_model(num_classes, pretrained):
         m = torchvision.models.resnet50(weights=None)
     m.fc = nn.Linear(m.fc.in_features, num_classes)
     return m
+
+
+def _device(rank):
+    use_cuda = torch.cuda.is_available()
+    dev = torch.device(f"cuda:{rank}" if use_cuda else "cpu")
+    if use_cuda:
+        torch.cuda.set_device(dev)
+        torch.backends.cudnn.benchmark = True
+    mean = torch.tensor(MEAN, device=dev).view(1, 3, 1, 1)
+    std = torch.tensor(STD, device=dev).view(1, 3, 1, 1)
+    return use_cuda, dev, mean, std
 
 
 # ----------------------------------------------------------------------------- one DDP worker
@@ -167,15 +240,11 @@ def worker(rank, world, job):
         os.environ.setdefault("NCCL_P2P_DISABLE", "1")
         dist.init_process_group("nccl", rank=rank, world_size=world,
                                 timeout=datetime.timedelta(minutes=15))
-    use_cuda = torch.cuda.is_available()
-    dev = torch.device(f"cuda:{rank}" if use_cuda else "cpu")
-    if use_cuda:
-        torch.cuda.set_device(dev)
-        torch.backends.cudnn.benchmark = True
+    use_cuda, dev, mean, std = _device(rank)
     if rank == 0:
         log(f"[{job['tag']}] world_size={world}  torch.cuda.device_count()={torch.cuda.device_count()}")
 
-    torch.manual_seed(job["seed"])
+    torch.manual_seed(job["seed"] + rank)
     model = build_model(len(job["classes"]), job["pretrained"])
     if job.get("init_state"):
         model.load_state_dict(torch.load(job["init_state"], map_location="cpu", weights_only=False)["state_dict"])
@@ -183,15 +252,13 @@ def worker(rank, world, job):
     if distributed:
         model = nn.parallel.DistributedDataParallel(model, device_ids=[rank])
 
-    ds = FoodDS(job["img_dir"], job["train_items"], train_tf(), draft=True)
-    sampler = DistributedSampler(ds, world, rank, shuffle=True, seed=job["seed"]) if distributed else None
-    dl = DataLoader(ds, batch_size=BATCH_PER_GPU, sampler=sampler, shuffle=sampler is None,
-                    num_workers=job["workers"], pin_memory=use_cuda, drop_last=True,
-                    persistent_workers=job["workers"] > 0)
-
+    cache, bs = job["cache"], BATCH_PER_GPU
+    n_all = cache["shape"][0]
+    per_rank = n_all // world                          # every rank gets the same number of steps
+    steps_per_epoch = max(1, per_rank // bs)
     epochs = job["epochs"]
-    steps = max(1, epochs * len(dl))
-    warm = min(len(dl), steps // 10) if job["warmup"] else 0
+    steps = epochs * steps_per_epoch
+    warm = min(steps_per_epoch, steps // 10) if job["warmup"] else 0
     lr = job["lr"] * world                            # linear scaling with global batch
     opt = torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9, nesterov=True, weight_decay=1e-4)
     def lr_factor(step):                              # linear warm-up, then cosine decay to 1%
@@ -206,12 +273,13 @@ def worker(rank, world, job):
     epoch_times = []
     t_start = time.time()
     for ep in range(epochs):
-        if sampler: sampler.set_epoch(ep)
+        perm = np.random.default_rng(job["seed"] + ep).permutation(n_all)   # same on all ranks
+        mine = perm[rank * per_rank:(rank + 1) * per_rank]                 # disjoint shard
         model.train()
         t0, seen, loss_sum = time.time(), 0, 0.0
-        for x, y in dl:
-            x = x.to(dev, non_blocking=True).to(memory_format=torch.channels_last)
-            y = y.to(dev, non_blocking=True)
+        for xb, yb in _batches(cache, mine, bs, drop_last=True, pin=use_cuda):
+            x = _to_input(xb, dev, True, mean, std)
+            y = yb.to(dev, non_blocking=True)
             with torch.autocast("cuda", dtype=torch.float16, enabled=use_cuda):
                 loss = crit(model(x), y)
             opt.zero_grad(set_to_none=True)
@@ -239,33 +307,39 @@ def worker(rank, world, job):
         dist.destroy_process_group()
 
 
-def run(world, job):
-    if world <= 1:
-        worker(0, 1, job)
+@torch.no_grad()
+def eval_worker(rank, world, job):
+    """Top-1 accuracy of job['ckpt'] on the test cache (1 GPU)."""
+    use_cuda, dev, mean, std = _device(rank)
+    ck = torch.load(job["ckpt"], map_location="cpu", weights_only=False)
+    model = build_model(len(ck["classes"]), False)
+    model.load_state_dict(ck["state_dict"])
+    model = model.to(dev).to(memory_format=torch.channels_last).eval()
+    cache = job["cache"]
+    correct = total = 0
+    for xb, yb in _batches(cache, np.arange(cache["shape"][0]), 128, drop_last=False, pin=use_cuda):
+        with torch.autocast("cuda", dtype=torch.float16, enabled=use_cuda):
+            pred = model(_to_input(xb, dev, False, mean, std)).argmax(1).cpu()
+        correct += (pred == yb).sum().item(); total += yb.numel()
+    Path(job["result"]).write_text(json.dumps({"accuracy": correct / max(total, 1), "n": total}))
+
+
+def run(world, job, fn=worker):
+    """Every CUDA phase runs in forked children, so the parent never initialises CUDA
+    (a parent CUDA context makes later forks fail: 'Cannot re-initialize CUDA in forked subprocess')."""
+    if os.name == "nt":                                # local Windows smoke test: no fork
+        assert world == 1
+        fn(0, 1, job)
     else:
         # fork works both in Kaggle "script" and "notebook" kernels (no pickling of __main__)
-        torch.multiprocessing.start_processes(worker, args=(world, job), nprocs=world,
+        torch.multiprocessing.start_processes(fn, args=(world, job), nprocs=world,
                                               join=True, start_method="fork")
     return json.loads(Path(job["result"]).read_text())
 
 
-# ----------------------------------------------------------------------------- evaluation
-@torch.no_grad()
-def evaluate(ckpt_path, img_dir, items, workers):
-    dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    model = build_model(len(ck["classes"]), False)
-    model.load_state_dict(ck["state_dict"])
-    model = model.to(dev).to(memory_format=torch.channels_last).eval()
-    dl = DataLoader(FoodDS(img_dir, items, eval_tf()), batch_size=128, num_workers=workers,
-                    pin_memory=dev.type == "cuda")
-    correct = total = 0
-    for x, y in dl:
-        x = x.to(dev, non_blocking=True).to(memory_format=torch.channels_last)
-        with torch.autocast("cuda", dtype=torch.float16, enabled=dev.type == "cuda"):
-            pred = model(x).argmax(1).cpu()
-        correct += (pred == y).sum().item(); total += y.numel()
-    return correct / max(total, 1)
+def evaluate(ckpt_path, test_cache):
+    return run(1, dict(ckpt=str(ckpt_path), cache=test_cache, result=str(OUT_DIR / "_eval.json")),
+               fn=eval_worker)["accuracy"]
 
 
 # ----------------------------------------------------------------------------- main
@@ -287,7 +361,6 @@ def main():
 
     ckpt, prev_metrics_path = find_checkpoint(food)
     world = max(ngpu, 1)
-    workers = 0 if SMOKE and os.name == "nt" else WORKERS_PER_GPU
     port = 29500 + random.randint(0, 400)
     model_out = OUT_DIR / "model.pt"
 
@@ -297,27 +370,38 @@ def main():
         pretrained = not SMOKE
         if pretrained:   # download weights once in the parent (CPU only, no CUDA init)
             torchvision.models.resnet50(weights=torchvision.models.ResNet50_Weights.IMAGENET1K_V2)
-        base = dict(classes=classes, img_dir=str(img_dir), train_items=to_items(train_ids),
-                    pretrained=pretrained, seed=SEED % 2**31, workers=workers, warmup=True,
+        t_prep = time.time()
+        train_cache = build_cache("train", "train", img_dir, to_items(train_ids))
+        test_cache = build_cache("test", "eval", img_dir, to_items(test_ids))
+        prep_minutes = round((time.time() - t_prep) / 60, 1)
+        base = dict(classes=classes, cache=train_cache,
+                    pretrained=pretrained, seed=SEED % 2**31, warmup=True,
                     lr=FIRST_LR, port=port)
         bench = {}
         if RUN_BENCH and ngpu >= 2:
             log("Speedup benchmark: 1 epoch on 1 GPU ...")
             r1 = run(1, dict(base, tag="bench-1gpu", epochs=1, result=str(OUT_DIR / "_bench1.json")))
             bench["epoch_time_1gpu_s"] = round(r1["epoch_times"][0], 1)
-        log(f"Main training: {FIRST_EPOCHS} epochs on {world} GPU(s)" + (" with DDP" if world > 1 else "") + " ...")
+        epochs = FIRST_EPOCHS
+        if not EPOCHS_FIXED and "epoch_time_1gpu_s" in bench:
+            est = bench["epoch_time_1gpu_s"] / (0.9 * world)          # expected DDP epoch time
+            epochs = int(min(20, max(15, round(TARGET_TRAIN_MIN * 60 / est))))
+            log(f"1-GPU epoch {bench['epoch_time_1gpu_s']}s -> est. {est:.0f}s/epoch on {world} GPUs "
+                f"-> {epochs} epochs (15-20 allowed, target ~{TARGET_TRAIN_MIN:.0f} min)")
+        log(f"Main training: {epochs} epochs on {world} GPU(s)" + (" with DDP" if world > 1 else "") + " ...")
         t0 = time.time()
-        r = run(world, dict(base, tag="train", epochs=FIRST_EPOCHS, port=port + 1,
+        r = run(world, dict(base, tag="train", epochs=epochs, port=port + 1,
                             save_to=str(model_out), result=str(OUT_DIR / "_train.json")))
-        acc = evaluate(model_out, img_dir, to_items(test_ids), workers * 2)
+        acc = evaluate(model_out, test_cache)
         train_minutes = round((time.time() - t0) / 60, 1)
         bench[f"epoch_time_{world}gpu_s"] = round(r["epoch_times"][0], 1)
         if "epoch_time_1gpu_s" in bench and "epoch_time_2gpu_s" in bench:
             bench["speedup"] = round(bench["epoch_time_1gpu_s"] / bench["epoch_time_2gpu_s"], 2)
         metrics = {"accuracy": round(acc, 4), "model_version": "build-0", "trained_on_batch": "none",
                    "gpus": ngpu, "train_minutes": train_minutes, "student_id": STUDENT_ID,
-                   "mode": "first_run", "epochs": FIRST_EPOCHS, "arch": "resnet50",
-                   "epoch_times_s": [round(t, 1) for t in r["epoch_times"]], **bench}
+                   "mode": "first_run", "epochs": epochs, "arch": "resnet50",
+                   "epoch_times_s": [round(t, 1) for t in r["epoch_times"]],
+                   "decode_cache_minutes": prep_minutes, **bench}
     else:
         # ------------------------------------------------------------- RETRAIN (Part-II)
         batch = find_batch(food)
@@ -337,12 +421,14 @@ def main():
         items = rows + to_items(extra)
         log(f"retrain set: batch rows={len(rows)} + train.txt sample={len(extra)} = {len(items)}")
         t0 = time.time()
-        r = run(world, dict(classes=classes, img_dir=str(img_dir), train_items=items, pretrained=False,
-                            init_state=str(ckpt), seed=rng.randint(0, 2**31 - 1), workers=workers,
+        rt_cache = build_cache("retrain", "train", img_dir, items)
+        test_cache = build_cache("test", "eval", img_dir, to_items(test_ids))
+        r = run(world, dict(classes=classes, cache=rt_cache, pretrained=False,
+                            init_state=str(ckpt), seed=rng.randint(0, 2**31 - 1),
                             warmup=False, lr=RETRAIN_LR, port=port, tag="retrain",
                             epochs=RETRAIN_EPOCHS, save_to=str(model_out),
                             result=str(OUT_DIR / "_train.json")))
-        acc = evaluate(model_out, img_dir, to_items(test_ids), workers * 2)
+        acc = evaluate(model_out, test_cache)
         metrics = dict(prev)   # keeps gpus / train_minutes / bench numbers of the FIRST run
         metrics.update({"accuracy": round(acc, 4), "trained_on_batch": batch_name,
                         "student_id": STUDENT_ID, "mode": "retrain",
@@ -360,6 +446,7 @@ def main():
         f.unlink()
     log("metrics.json:\n" + json.dumps(metrics, indent=2))
     log(f"TEST TOP-1 ACCURACY = {metrics['accuracy']:.4f}")
+    shutil.rmtree(CACHE_DIR, ignore_errors=True)
 
 
 if __name__ == "__main__":
