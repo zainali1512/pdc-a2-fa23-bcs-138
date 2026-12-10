@@ -1,0 +1,7 @@
+*
+!app/__init__.py
+!app/app.py
+!app/model.py
+!app/requirements.txt
+!app/model.pt
+!app/metrics.json

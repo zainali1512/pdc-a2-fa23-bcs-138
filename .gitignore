@@ -1,0 +1,14 @@
+# trained artefacts come from Kaggle, never committed (model.pt ~95 MB)
+app/model.pt
+app/metrics.json
+out/
+*.pt
+# never commit credentials
+kaggle.json
+.env
+*.pem
+# split outputs are regenerated with split.py
+train.txt
+test.txt
+__pycache__/
+.pytest_cache/

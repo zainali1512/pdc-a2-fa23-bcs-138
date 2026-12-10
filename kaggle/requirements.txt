@@ -1,0 +1,4 @@
+# The Kaggle GPU image already provides everything train.py needs; listed for reproducibility.
+torch>=2.1
+torchvision>=0.16
+pillow

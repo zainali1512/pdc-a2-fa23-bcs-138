@@ -1,0 +1,10 @@
+# local development / tests (the container installs app/requirements.txt + CPU torch)
+torch>=2.1
+torchvision>=0.16
+fastapi==0.115.6
+uvicorn==0.32.1
+python-multipart==0.0.20
+pillow>=10
+pytest>=8
+httpx>=0.27
+requests>=2.31
