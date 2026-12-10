@@ -95,3 +95,19 @@ def test_kaggle_error_fails_build_without_deploying(tmp_path):
     p, calls, _ = run(tmp_path, cur=0.5, new=0.9, kstatus="ERROR")
     assert p.returncode != 0 and "Kaggle run failed" in p.stdout
     assert "docker" not in calls and "model deployed" not in p.stdout
+
+
+def test_kaggle_json_secret_file_is_used(tmp_path):
+    """Jenkins 'Secret file' credential: KAGGLE_JSON points at kaggle.json instead of USERNAME/KEY vars."""
+    kj = tmp_path / "kaggle.json"; kj.write_text('{"username": "fromfile", "key": "abc"}')
+    repo, bin_ = setup_repo(tmp_path)
+    log = tmp_path / "stub.log"; log.write_text("")
+    env = {k: v for k, v in os.environ.items() if k not in ("KAGGLE_USERNAME", "KAGGLE_KEY")}
+    env.update(KAGGLE_JSON=kj.as_posix(), DOCKERHUB_USER="zain", DOCKERHUB_TOKEN="x", BUILD_NUMBER="3",
+               CUR_ACC="0.9", NEW_ACC="0.5", STUB_LOG=log.as_posix(), KSTATUS="COMPLETE")
+    cmd = (f'B=$(cygpath -u "{bin_.as_posix()}" 2>/dev/null || echo "{bin_.as_posix()}"); '
+           f'export PATH="$B:$PATH"; cd "{repo.as_posix()}" && bash scripts/jenkins-build.sh')
+    p = subprocess.run([BASH, "-c", cmd], env=env, capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "kernels status fromfile/fa23-bcs-138-food101-train" in log.read_text()
+    assert "model rejected" in p.stdout and "abc" not in p.stdout

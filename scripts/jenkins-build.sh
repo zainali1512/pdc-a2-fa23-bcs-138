@@ -4,13 +4,19 @@
 #  Freestyle job, SCM = GitHub repo pdc-a2-fa23-bcs-138, trigger = GitHub hook (GITScm polling)
 #
 #  Secrets come from Jenkins Credentials (Build Environment -> "Use secret text(s) or file(s)"):
-#     KAGGLE_USERNAME / KAGGLE_KEY        (Username and password credential "kaggle-api")
+#     KAGGLE_JSON                         (Secret file credential "kaggle-json" = kaggle.json)
+#       or KAGGLE_USERNAME / KAGGLE_KEY   (Username and password credential)
 #     DOCKERHUB_USER  / DOCKERHUB_TOKEN   (Username and password credential "dockerhub")
 #  Plain settings (edit here or set as job env vars):
 #     APP_URL  - where the running app answers, e.g. http://127.0.0.1:80
 #     APP_PORT - host port the container is published on
 # =====================================================================================
 set -euo pipefail
+
+if [ -n "${KAGGLE_JSON:-}" ]; then              # secret file -> env vars, never printed
+  KAGGLE_USERNAME=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['username'])" "$KAGGLE_JSON")
+  KAGGLE_KEY=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['key'])" "$KAGGLE_JSON")
+fi
 
 ROLL="fa23-bcs-138"
 APP_PORT="${APP_PORT:-80}"
