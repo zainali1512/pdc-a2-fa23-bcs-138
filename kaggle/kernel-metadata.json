@@ -1,5 +1,5 @@
 {
-  "id": "YOUR_KAGGLE_USERNAME/fa23-bcs-138-food101-train",
+  "id": "zainali1512/fa23-bcs-138-food101-train",
   "title": "fa23-bcs-138-food101-train",
   "code_file": "train.py",
   "language": "python",
@@ -10,8 +10,8 @@
   "enable_internet": true,
   "dataset_sources": [
     "dansbecker/food-101",
-    "YOUR_KAGGLE_USERNAME/fa23-bcs-138-batches",
-    "YOUR_KAGGLE_USERNAME/fa23-bcs-138-checkpoint"
+    "zainali1512/fa23-bcs-138-batches",
+    "zainali1512/fa23-bcs-138-checkpoint"
   ],
   "competition_sources": [],
   "kernel_sources": [],

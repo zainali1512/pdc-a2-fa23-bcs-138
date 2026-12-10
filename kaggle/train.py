@@ -70,7 +70,8 @@ def walk(root, max_depth=6):
     root = Path(root)
     for dirpath, dirnames, filenames in os.walk(root):
         depth = len(Path(dirpath).relative_to(root).parts)
-        dirnames[:] = [d for d in dirnames if d != "images" and depth < max_depth]
+        dirnames[:] = [d for d in dirnames
+                       if d not in ("images", "__MACOSX") and depth < max_depth]   # skip macOS junk copy
         yield Path(dirpath), dirnames, filenames
 
 
