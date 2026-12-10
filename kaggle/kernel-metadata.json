@@ -1,0 +1,13 @@
+{
+  "id": "zainali1512/fa23-bcs-138-food101",
+  "title": "FA23-BCS-138 Food101 PDC Assignment",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "true",
+  "dataset_sources": ["dansbecker/food-101", "zainali1512/fa23-bcs-138-batches", "zainali1512/fa23-bcs-138-checkpoint"],
+  "competition_sources": [],
+  "kernel_sources": []
+}

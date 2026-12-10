@@ -1,0 +1,1 @@
+Create this private Kaggle dataset before the first training run. After the initial run, upload model.pt, metrics.json, and classes.txt as its first version. Jenkins versions it after each accepted model.
