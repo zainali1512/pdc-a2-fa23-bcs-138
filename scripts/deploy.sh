@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Part-I: after the FIRST Kaggle run finished, run this once on the VM.
-#   DOCKERHUB_USER=<user> bash scripts/deploy.sh
+#   DOCKERHUB_USER=<user> bash scripts/deploy.sh   (or as a Jenkins job with the same credential bindings)
 # Kaggle credentials come from ~/.kaggle/kaggle.json (or KAGGLE_USERNAME/KAGGLE_KEY).
 # Docker Hub: either `docker login` beforehand, or export DOCKERHUB_TOKEN.
 set -euo pipefail
 ROLL=fa23-bcs-138
+if [ -n "${KAGGLE_JSON:-}" ]; then              # Jenkins "Secret file" credential
+  KAGGLE_USERNAME=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['username'])" "$KAGGLE_JSON")
+  KAGGLE_KEY=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['key'])" "$KAGGLE_JSON")
+  export KAGGLE_USERNAME KAGGLE_KEY
+fi
 KAGGLE_USERNAME="${KAGGLE_USERNAME:-$(python3 -c "import json,os;print(json.load(open(os.path.expanduser('~/.kaggle/kaggle.json')))['username'])")}"
 DOCKERHUB_USER="${DOCKERHUB_USER:?set DOCKERHUB_USER}"
 KERNEL="$KAGGLE_USERNAME/$ROLL-food101-train"
