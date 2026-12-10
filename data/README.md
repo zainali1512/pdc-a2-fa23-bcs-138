@@ -1,0 +1,1 @@
+This Kaggle dataset stores image IDs only. Jenkins stages the newly changed batch CSV here before creating each dataset version. Food-101 images remain on Kaggle and are never copied into this dataset.
