@@ -13,7 +13,7 @@ Two cases, decided automatically:
 Always evaluates top-1 accuracy on test.txt (never trained on) and writes
 /kaggle/working/model.pt and /kaggle/working/metrics.json.
 """
-import os, sys, json, time, math, random, subprocess, csv, datetime, queue, threading, tempfile, shutil
+import os, sys, json, time, faulthandler, math, random, subprocess, csv, datetime, queue, threading, tempfile, shutil
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -42,6 +42,8 @@ CACHE_DIR = Path(os.environ.get("CACHE_DIR", Path(tempfile.gettempdir()) / "fa23
 SMOKE = os.environ.get("SMOKE") == "1"                   # tiny local test, no pretrained download
 RUN_BENCH = os.environ.get("RUN_BENCH", "1") == "1"      # 1-GPU epoch timing on first run
 FIRST_LR, RETRAIN_LR = 0.02, 0.002
+PHASE_LIMIT_S = int(os.environ.get("PHASE_LIMIT_S", str(150 * 60)))   # watchdog per GPU phase
+STALL_DUMP_S = int(os.environ.get("STALL_DUMP_S", str(20 * 60)))
 MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 
 
@@ -110,7 +112,7 @@ def find_batch(food_root):
 
 
 def gpu_count():
-    # count GPUs WITHOUT initialising CUDA in the parent (we fork the DDP workers)
+    # count GPUs WITHOUT initialising CUDA in the parent process
     try:
         out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout
         return sum(1 for l in out.splitlines() if l.startswith("GPU "))
@@ -173,19 +175,22 @@ def build_cache(name, kind, img_dir, items):
         with get_context("fork").Pool(n) as pool:
             for _ in pool.imap_unordered(_fill, jobs): pass
     log(f"cache {name}: {shape[0]} images {size}x{size} decoded in {time.time() - t:.0f}s on {n} CPUs")
-    return {"path": str(path), "shape": shape, "labels": np.array([y for _, y in items], np.int64)}
+    labels_path = CACHE_DIR / f"{name}.labels.npy"
+    np.save(labels_path, np.array([y for _, y in items], np.int64))
+    return {"path": str(path), "shape": list(shape), "labels": str(labels_path)}
 
 
-def _batches(cache, order, bs, drop_last, pin):
+def _batches(cache, order, bs, drop_last):
     """Background thread gathers uint8 batches from the memmap while the GPU trains."""
-    mm = np.memmap(cache["path"], np.uint8, "r", shape=cache["shape"])
+    mm = np.memmap(cache["path"], np.uint8, "r", shape=tuple(cache["shape"]))
+    labels = np.load(cache["labels"])
     q = queue.Queue(maxsize=6)
     def produce():
         stop = len(order) - bs + 1 if drop_last else len(order)
         for s in range(0, max(stop, 0), bs):
             idx = np.sort(order[s:s + bs])            # sorted -> sequential reads; labels follow idx
             x = torch.from_numpy(np.ascontiguousarray(mm[idx]))
-            q.put((x.pin_memory() if pin else x, torch.from_numpy(cache["labels"][idx])))
+            q.put((x, torch.from_numpy(labels[idx])))
         q.put(None)
     threading.Thread(target=produce, daemon=True).start()
     while (b := q.get()) is not None:
@@ -194,7 +199,7 @@ def _batches(cache, order, bs, drop_last, pin):
 
 def _to_input(x, dev, train, mean, std):
     """uint8 NHWC on host -> normalised fp tensor NCHW (channels_last) on GPU, augmenting if train."""
-    x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).float().div_(255)
+    x = x.to(dev).permute(0, 3, 1, 2).float().div_(255)
     if train:
         n, size = x.size(0), x.size(-1)
         off = torch.randint(0, size - CROP + 1, (n, 2)).tolist()
@@ -238,8 +243,10 @@ def worker(rank, world, job):
         # Kaggle's two T4s sit on PCIe without NVLink; P2P transport can hang in VMs,
         # NCCL falls back to shared-memory transport which is reliable there.
         os.environ.setdefault("NCCL_P2P_DISABLE", "1")
-        dist.init_process_group("nccl", rank=rank, world_size=world,
+        dist.init_process_group(os.environ.get("DDP_BACKEND", "nccl"), init_method=f"tcp://127.0.0.1:{job['port']}", rank=rank, world_size=world,
                                 timeout=datetime.timedelta(minutes=15))
+    torch.set_num_threads(max(1, (os.cpu_count() or 2) // world))
+    faulthandler.dump_traceback_later(STALL_DUMP_S, repeat=True)     # stack dump if a phase stalls
     use_cuda, dev, mean, std = _device(rank)
     if rank == 0:
         log(f"[{job['tag']}] world_size={world}  torch.cuda.device_count()={torch.cuda.device_count()}")
@@ -250,7 +257,7 @@ def worker(rank, world, job):
         model.load_state_dict(torch.load(job["init_state"], map_location="cpu", weights_only=False)["state_dict"])
     model = model.to(dev).to(memory_format=torch.channels_last)
     if distributed:
-        model = nn.parallel.DistributedDataParallel(model, device_ids=[rank])
+        model = nn.parallel.DistributedDataParallel(model, device_ids=[rank] if use_cuda else None)
 
     cache, bs = job["cache"], BATCH_PER_GPU
     n_all = cache["shape"][0]
@@ -277,9 +284,9 @@ def worker(rank, world, job):
         mine = perm[rank * per_rank:(rank + 1) * per_rank]                 # disjoint shard
         model.train()
         t0, seen, loss_sum = time.time(), 0, 0.0
-        for xb, yb in _batches(cache, mine, bs, drop_last=True, pin=use_cuda):
+        for xb, yb in _batches(cache, mine, bs, drop_last=True):
             x = _to_input(xb, dev, True, mean, std)
-            y = yb.to(dev, non_blocking=True)
+            y = yb.to(dev)
             with torch.autocast("cuda", dtype=torch.float16, enabled=use_cuda):
                 loss = crit(model(x), y)
             opt.zero_grad(set_to_none=True)
@@ -305,11 +312,13 @@ def worker(rank, world, job):
         Path(job["result"]).write_text(json.dumps({"epoch_times": epoch_times, "train_secs": train_secs}))
     if distributed:
         dist.destroy_process_group()
+    faulthandler.cancel_dump_traceback_later()
 
 
 @torch.no_grad()
 def eval_worker(rank, world, job):
     """Top-1 accuracy of job['ckpt'] on the test cache (1 GPU)."""
+    torch.set_num_threads(max(1, os.cpu_count() or 1))
     use_cuda, dev, mean, std = _device(rank)
     ck = torch.load(job["ckpt"], map_location="cpu", weights_only=False)
     model = build_model(len(ck["classes"]), False)
@@ -317,29 +326,50 @@ def eval_worker(rank, world, job):
     model = model.to(dev).to(memory_format=torch.channels_last).eval()
     cache = job["cache"]
     correct = total = 0
-    for xb, yb in _batches(cache, np.arange(cache["shape"][0]), 128, drop_last=False, pin=use_cuda):
+    for xb, yb in _batches(cache, np.arange(cache["shape"][0]), 128, drop_last=False):
         with torch.autocast("cuda", dtype=torch.float16, enabled=use_cuda):
             pred = model(_to_input(xb, dev, False, mean, std)).argmax(1).cpu()
         correct += (pred == yb).sum().item(); total += yb.numel()
     Path(job["result"]).write_text(json.dumps({"accuracy": correct / max(total, 1), "n": total}))
 
 
-def run(world, job, fn=worker):
-    """Every CUDA phase runs in forked children, so the parent never initialises CUDA
-    (a parent CUDA context makes later forks fail: 'Cannot re-initialize CUDA in forked subprocess')."""
-    if os.name == "nt":                                # local Windows smoke test: no fork
+PHASES = {"train": worker, "eval": eval_worker}
+SCRIPT = os.path.abspath(globals().get("__file__") or "/kaggle/src/script.py")
+
+
+def run(world, job, phase="train"):
+    """Every GPU phase runs in FRESH python processes (one per rank, like torchrun), never fork:
+    forked children inherit the parent's threads/CUDA state and can deadlock (run v2 hung 9 h)."""
+    if os.name == "nt":                                # local Windows smoke test: in-process
         assert world == 1
-        fn(0, 1, job)
-    else:
-        # fork works both in Kaggle "script" and "notebook" kernels (no pickling of __main__)
-        torch.multiprocessing.start_processes(fn, args=(world, job), nprocs=world,
-                                              join=True, start_method="fork")
+        PHASES[phase](0, 1, job)
+        return json.loads(Path(job["result"]).read_text())
+    tag = job.get("tag", phase)
+    job_file = OUT_DIR / f"_job_{tag}.json"
+    job_file.write_text(json.dumps(job))
+    Path(job["result"]).unlink(missing_ok=True)
+    procs = [subprocess.Popen([sys.executable, SCRIPT, "--phase", phase, "--job", str(job_file),
+                               "--rank", str(r), "--world", str(world)]) for r in range(world)]
+    limit = job.get("time_limit_s", PHASE_LIMIT_S)
+    deadline = time.time() + limit
+    while any(p.poll() is None for p in procs):
+        bad = [p.returncode for p in procs if p.poll() not in (None, 0)]
+        if bad or time.time() > deadline:
+            for p in procs:
+                if p.poll() is None: p.terminate()
+            for p in procs:
+                try: p.wait(30)
+                except subprocess.TimeoutExpired: p.kill()
+            raise SystemExit(f"phase '{tag}' " + (f"failed (exit {bad})" if bad else f"exceeded {limit / 60:.0f} min") + " - aborted")
+        time.sleep(5)
+    if any(p.returncode != 0 for p in procs):
+        raise SystemExit(f"phase '{tag}' failed: exit codes {[p.returncode for p in procs]}")
     return json.loads(Path(job["result"]).read_text())
 
 
 def evaluate(ckpt_path, test_cache):
-    return run(1, dict(ckpt=str(ckpt_path), cache=test_cache, result=str(OUT_DIR / "_eval.json")),
-               fn=eval_worker)["accuracy"]
+    return run(1, dict(ckpt=str(ckpt_path), cache=test_cache, tag="eval", time_limit_s=30 * 60,
+                       result=str(OUT_DIR / "_eval.json")), phase="eval")["accuracy"]
 
 
 # ----------------------------------------------------------------------------- main
@@ -360,7 +390,7 @@ def main():
     to_items = lambda ids: [(i, cidx[i.split('/')[0]]) for i in ids]
 
     ckpt, prev_metrics_path = find_checkpoint(food)
-    world = max(ngpu, 1)
+    world = int(os.environ.get("FORCE_WORLD", max(ngpu, 1)))   # FORCE_WORLD: CPU test of the DDP path only
     port = 29500 + random.randint(0, 400)
     model_out = OUT_DIR / "model.pt"
 
@@ -368,8 +398,9 @@ def main():
         # ------------------------------------------------------------- FIRST RUN (Part-I)
         log("MODE = FIRST RUN (no model.pt in checkpoint dataset) -> ImageNet-pretrained ResNet-50")
         pretrained = not SMOKE
-        if pretrained:   # download weights once in the parent (CPU only, no CUDA init)
-            torchvision.models.resnet50(weights=torchvision.models.ResNet50_Weights.IMAGENET1K_V2)
+        if pretrained:   # download the weights FILE only: building a model here would start an
+            # needless CPU thread pool in the parent (GPU phases run in fresh processes anyway)
+            torchvision.models.ResNet50_Weights.IMAGENET1K_V2.get_state_dict(progress=False)
         t_prep = time.time()
         train_cache = build_cache("train", "train", img_dir, to_items(train_ids))
         test_cache = build_cache("test", "eval", img_dir, to_items(test_ids))
@@ -378,9 +409,10 @@ def main():
                     pretrained=pretrained, seed=SEED % 2**31, warmup=True,
                     lr=FIRST_LR, port=port)
         bench = {}
-        if RUN_BENCH and ngpu >= 2:
+        if RUN_BENCH and world >= 2:
             log("Speedup benchmark: 1 epoch on 1 GPU ...")
-            r1 = run(1, dict(base, tag="bench-1gpu", epochs=1, result=str(OUT_DIR / "_bench1.json")))
+            r1 = run(1, dict(base, tag="bench-1gpu", epochs=1, time_limit_s=25 * 60,
+                              result=str(OUT_DIR / "_bench1.json")))
             bench["epoch_time_1gpu_s"] = round(r1["epoch_times"][0], 1)
         epochs = FIRST_EPOCHS
         if not EPOCHS_FIXED and "epoch_time_1gpu_s" in bench:
@@ -450,4 +482,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--phase" in sys.argv:                          # child process launched by run()
+        a = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+        PHASES[a["--phase"]](int(a["--rank"]), int(a["--world"]), json.loads(Path(a["--job"]).read_text()))
+    else:
+        main()
