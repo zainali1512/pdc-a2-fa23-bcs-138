@@ -12,7 +12,12 @@ STUB_KAGGLE = r'''#!/usr/bin/env bash
 echo "kaggle $*" >> "$STUB_LOG"
 case "$1 $2" in
   "datasets status") echo "ready" ;;
-  "kernels status")  echo "$3 has status \"KernelWorkerStatus.${KSTATUS:-COMPLETE}\"" ;;
+  "kernels status")  st="${KSTATUS:-COMPLETE}"
+                     if [ -n "$KSTATUS_SEQ" ]; then   # e.g. "QUEUED,QUEUED,RUNNING,COMPLETE": one entry per poll
+                       n=$(cat "$STUB_LOG.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_LOG.n"
+                       IFS=, read -ra seq <<< "$KSTATUS_SEQ"; i=$(( n < ${#seq[@]} ? n : ${#seq[@]} - 1 )); st="${seq[$i]}"
+                     fi
+                     echo "$3 has status \"KernelWorkerStatus.${st}\"" ;;
   "kernels output")  d="${@: -1}"; printf 'fake-model' > "$d/model.pt";
                      printf '{"accuracy": %s, "model_version": "build-0", "trained_on_batch": "batch_01", "gpus": 2, "train_minutes": 52.3, "student_id": "FA23-BCS-138"}' "$NEW_ACC" > "$d/metrics.json";
                      echo "GPU COUNT = 2" > "$d/train.log" ;;
@@ -48,11 +53,11 @@ def setup_repo(tmp, with_batch=True):
     return repo, bin_
 
 
-def run(tmp, cur, new, with_batch=True, kstatus="COMPLETE"):
+def run(tmp, cur, new, with_batch=True, kstatus="COMPLETE", kseq=""):
     repo, bin_ = setup_repo(tmp, with_batch)
     log = tmp / "stub.log"; log.write_text("")
     env = dict(os.environ, KAGGLE_USERNAME="zain", KAGGLE_KEY="x", DOCKERHUB_USER="zain", DOCKERHUB_TOKEN="x",
-               BUILD_NUMBER="7", CUR_ACC=str(cur), NEW_ACC=str(new), STUB_LOG=log.as_posix(), APP_PORT="80", KSTATUS=kstatus)
+               BUILD_NUMBER="7", CUR_ACC=str(cur), NEW_ACC=str(new), STUB_LOG=log.as_posix(), APP_PORT="80", KSTATUS=kstatus, KSTATUS_SEQ=kseq)
     cmd = (f'B=$(cygpath -u "{bin_.as_posix()}" 2>/dev/null || echo "{bin_.as_posix()}"); '
            f'export PATH="$B:$PATH"; cd "{repo.as_posix()}" && bash scripts/jenkins-build.sh')
     p = subprocess.run([BASH, "-c", cmd], env=env, capture_output=True, text=True, timeout=120)
@@ -95,6 +100,15 @@ def test_kaggle_error_fails_build_without_deploying(tmp_path):
     p, calls, _ = run(tmp_path, cur=0.5, new=0.9, kstatus="ERROR")
     assert p.returncode != 0 and "Kaggle run failed" in p.stdout
     assert "docker" not in calls and "model deployed" not in p.stdout
+
+
+def test_queued_kaggle_run_is_waited_for_then_deployed(tmp_path):
+    # Kaggle may queue the GPU run for a long time: QUEUED/RUNNING must never fail the build
+    seq = ",".join(["QUEUED"] * 150 + ["RUNNING"] * 50 + ["COMPLETE"])
+    p, calls, _ = run(tmp_path, cur=0.5, new=0.9, kseq=seq)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "KernelWorkerStatus.QUEUED" in p.stdout and "model deployed" in p.stdout
+    assert calls.count("kernels status") == 201
 
 
 def test_kaggle_json_secret_file_is_used(tmp_path):

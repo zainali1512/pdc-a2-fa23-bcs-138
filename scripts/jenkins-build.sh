@@ -30,14 +30,16 @@ ACCELERATOR="${KAGGLE_ACCELERATOR:-NvidiaTeslaT4}"   # GPU T4 x2 (see: kaggle ke
 KAGGLE="${KAGGLE_BIN:-kaggle}"
 export KAGGLE_USERNAME KAGGLE_KEY
 
-wait_dataset_ready () {                       # $1 = owner/slug
-  for i in $(seq 1 60); do
+wait_dataset_ready () {                       # $1 = owner/slug; Kaggle may be slow: wait up to 2 h
+  local last="" s
+  for i in $(seq 1 720); do
     s=$($KAGGLE datasets status "$1" 2>&1 || true)
-    echo "  dataset $1 status: $s"
+    [ "$s" != "$last" ] && echo "  dataset $1 status: $s"; last="$s"
     echo "$s" | grep -qi "ready" && return 0
+    echo "$s" | grep -qi "error" && { echo "ERROR: Kaggle reports dataset $1 failed"; return 1; }
     sleep 10
   done
-  echo "ERROR: dataset $1 not ready after 10 min"; return 1
+  echo "ERROR: dataset $1 not ready after 2 h"; return 1
 }
 
 echo "=== [0] build #${BUILD_NUMBER} commit $(git rev-parse --short HEAD) ==="
@@ -66,23 +68,25 @@ echo "=== [2] kaggle kernels push (accelerator=${ACCELERATOR}) ==="
 sed -i "s#YOUR_KAGGLE_USERNAME#${KAGGLE_USERNAME}#g" kaggle/kernel-metadata.json
 $KAGGLE kernels push -p kaggle/ --accelerator "$ACCELERATOR"
 
-# ---------------------------------------------------------------- (3) poll until finished (40 min)
+# ---------------------------------------------------------------- (3) poll until finished (queued/running: wait up to 12 h)
 echo "=== [3] waiting for kernel ${KERNEL} ==="
 sleep 30
-DEADLINE=$(( $(date +%s) + 40*60 ))
+WAIT_HOURS=${KAGGLE_WAIT_HOURS:-12}
+DEADLINE=$(( $(date +%s) + WAIT_HOURS*3600 ))
 LAST=""; N=0
 while true; do
   ST=$($KAGGLE kernels status "$KERNEL" 2>&1 || true)
-  # print only when the status changes (or every 5 min) to keep the console log short
-  if [ "$ST" != "$LAST" ] || [ $((N % 10)) -eq 0 ]; then echo "  $(date +%T) $ST"; fi
+  # print only when the status changes (or every 30 min) to keep a 12 h console log short
+  if [ "$ST" != "$LAST" ] || [ $((N % 60)) -eq 0 ]; then echo "  $(date +%T) $ST"; fi
   LAST="$ST"; N=$((N + 1))
   if echo "$ST" | grep -qi 'has status.*complete'; then break; fi
-  # only a reported kernel status fails the build, not a transient CLI/network error
-  if echo "$ST" | grep -qiE 'has status.*(error|cancel)'; then
+  # QUEUED / RUNNING -> keep waiting. Only a status Kaggle reports as ERROR fails the build
+  # (a transient CLI/network error is not a Kaggle status and is retried)
+  if echo "$ST" | grep -qiE 'has status.*error'; then
     echo "ERROR: Kaggle run failed"; $KAGGLE kernels output "$KERNEL" -p kaggle_log >/dev/null 2>&1 || true
     tail -n 60 kaggle_log/*.log 2>/dev/null || true; exit 1
   fi
-  if [ "$(date +%s)" -gt "$DEADLINE" ]; then echo "ERROR: Kaggle run timed out (40 min)"; exit 1; fi
+  if [ "$(date +%s)" -gt "$DEADLINE" ]; then echo "ERROR: Kaggle run still not finished after ${WAIT_HOURS} h"; exit 1; fi
   sleep 30
 done
 
