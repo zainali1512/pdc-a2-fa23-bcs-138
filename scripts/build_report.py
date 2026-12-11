@@ -10,7 +10,14 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
+import json, os
 REPO = Path(sys.argv[1]); OUT = Path(sys.argv[2]); SHOTS = Path(sys.argv[3])
+# real numbers / log, when available (env vars point at the files downloaded from Kaggle / Jenkins)
+def _load(var):
+    f = os.environ.get(var)
+    return json.loads(Path(f).read_text()) if f and Path(f).exists() else {}
+M1, M2 = _load("METRICS_FIRST"), _load("METRICS_RETRAIN")
+CONSOLE = Path(os.environ.get("CONSOLE_LOG", "-"))
 doc = Document()
 sec = doc.sections[0]
 sec.left_margin = sec.right_margin = Cm(1.6); sec.top_margin = sec.bottom_margin = Cm(1.3)
@@ -104,8 +111,8 @@ para("Multi-GPU Food-101 training, containerized serving and automated Jenkins r
 para("Zain Ali  |  FA23-BCS-138  |  BCS-7  |  Instructor: Qasim Malik", size=9.5,
      align=WD_ALIGN_PARAGRAPH.CENTER, space_after=3)
 t = doc.add_table(rows=3, cols=2); t.style = "Table Grid"
-info = [("Repo / Docker Hub", "github.com/<github-user>/pdc-a2-fa23-bcs-138  |  hub.docker.com/r/<dockerhub-user>/fa23-bcs-138-food101"),
-        ("Jenkins / App", "http://<vm-ip>:8080/job/pdc-a2-fa23-bcs-138/  |  http://<vm-ip>/accuracy  |  http://<vm-ip>/predict"),
+info = [("Repo / Docker Hub", "github.com/zainali1512/pdc-a2-fa23-bcs-138  |  hub.docker.com/r/zain626/fa23-bcs-138-food101"),
+        ("Jenkins / App", "http://54.252.63.158:8080/job/pdc-a2-fa23-bcs-138/  |  http://54.252.63.158/accuracy  |  http://54.252.63.158/predict"),
         ("Model / split", "ResNet-50 (ImageNet) fine-tuned with PyTorch DDP on Kaggle GPU T4 x2; seed 955086399 -> train 70,700 / test 20,200")]
 for i, (k, v) in enumerate(info):
     for j, txt in enumerate((k, v)):
@@ -120,13 +127,15 @@ doc.add_picture(str(OUT.parent / "architecture.png"), width=Inches(6.6))
 doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
 para("Diagram: whole pipeline GitHub -> Jenkins -> Kaggle T4 x2 -> gate -> Docker Hub -> EC2 REST API.",
      italic=True, size=7.5, align=WD_ALIGN_PARAGRAPH.CENTER)
-para("Parallel training. kaggle/train.py forks one process per GPU and wraps ResNet-50 in DistributedDataParallel. "
-     "DistributedSampler gives each process a disjoint half of every epoch; each T4 runs forward/backward in mixed "
-     "precision (fp16, channels-last) and the gradients are averaged with an NCCL all-reduce that overlaps with "
-     "the backward pass, so both replicas stay identical (data parallelism). The learning rate is scaled linearly "
-     "with the global batch (2 x 64). Image decoding runs in separate DataLoader worker processes per GPU and JPEGs "
-     "are DCT-downscaled while decoding, because the 4 Kaggle vCPUs would otherwise starve the GPUs. The personal "
-     "split is rebuilt inside the kernel with the unchanged split() code, and accuracy is top-1 on test.txt only.")
+para("Parallel training. kaggle/train.py starts one fresh Python process per GPU (like torchrun, TCP rendezvous) "
+     "and wraps ResNet-50 in DistributedDataParallel. Every epoch is shuffled with the same seed on both ranks and "
+     "split into two disjoint halves; each T4 runs forward/backward in mixed precision (fp16, channels-last) and "
+     "the gradients are averaged with an NCCL all-reduce that overlaps with the backward pass, so both replicas stay "
+     "identical (data parallelism). The learning rate is scaled linearly with the global batch (2 x 64). The 4 "
+     "Kaggle vCPUs could only decode ~57 JPEGs/s, so every image is decoded once (4 processes) into a uint8 "
+     "memory-mapped cache and the random crop / flip / jitter run on the GPU - the GPUs, not the CPUs, set the pace. "
+     "The personal split is rebuilt inside the kernel with the unchanged split() code; accuracy is top-1 on "
+     "test.txt only (identical Resize 256 + CenterCrop 224 preprocessing as the API).")
 para("Serving and retraining. The trained model.pt and the metrics.json written by the same run are baked into one "
      "Docker image (FastAPI, port 8000), so /accuracy always describes the served model. A push that adds "
      "data/batch_XX.csv fires the GitHub webhook; the Jenkins job uploads the batch as a new version of a private "
@@ -138,8 +147,9 @@ para("Serving and retraining. The trained model.pt and the metrics.json written 
 # ------------------------------------------------------------------ 2 Jenkins
 doc.add_heading("2. Jenkins", level=1)
 para("Freestyle job pdc-a2-fa23-bcs-138: SCM = Git (GitHub repo, branch */main); Build Trigger = GitHub hook trigger "
-     "for GITScm polling with webhook http://<jenkins-ip>:8080/github-webhook/; Kaggle API key and Docker Hub token "
-     "are Jenkins Credentials bound as KAGGLE_USERNAME/KAGGLE_KEY and DOCKERHUB_USER/DOCKERHUB_TOKEN; Authorization = "
+     "for GITScm polling with webhook http://54.252.63.158:8080/github-webhook/; Kaggle API key and Docker Hub token "
+     "are Jenkins Credentials (Secret file kaggle-json -> KAGGLE_JSON, Username/password dockerhub -> "
+     "DOCKERHUB_USER/DOCKERHUB_TOKEN, masked in the log); Authorization = "
      "\"Logged-in users can do anything\" + \"Allow anonymous read access\".")
 shot_pair(("Jenkins job: Source Code Management (Git URL, branch)", "jenkins_scm.png"),
           ("Jenkins job: Build Triggers + secret bindings", "jenkins_trigger.png"))
@@ -157,11 +167,11 @@ code_into(t.cell(0, 1), "# kaggle/kernel-metadata.json\n# push: kaggle kernels p
 doc.add_paragraph().paragraph_format.space_after = Pt(0)
 shot_pair(("Docker Hub fa23-bcs-138-food101 (public): tags latest + build-N", "dockerhub_tags.png"),
           ("App on EC2: GET /accuracy and POST /predict", "app_endpoints.png"))
-para("Local verification before deployment: 20 pytest cases (exact /accuracy schema; /predict on JPEG/PNG/grayscale; "
+para("Local verification before deployment: 21 pytest cases (exact /accuracy schema; /predict on JPEG/PNG/grayscale; "
      "400 for invalid/empty images, 422 without the image field; split parity with split.py and no "
      "train/test/reserved overlap; first run -> retrain metric carry-over; and the real jenkins-build.sh against "
-     "stubbed kaggle/docker/curl for the deploy, reject, app-down, Kaggle-error and no-batch paths).")
-shot_pair(("Local: 20/20 pytest cases passed", "local_pytest.png"),
+     "stubbed kaggle/docker/curl for the deploy, reject, app-down, Kaggle-error, no-batch and secret-file paths).")
+shot_pair(("Local: 21/21 pytest cases passed", "local_pytest.png"),
           ("Local: train.py first-run and retrain paths on a GPU (tiny fake data)", "local_gpu_smoke.png"),
           height_in=1.3)
 
@@ -169,10 +179,10 @@ shot_pair(("Local: 20/20 pytest cases passed", "local_pytest.png"),
 doc.add_heading("4. Console log", level=1)
 para("Console output of one complete build started by a pushed batch (Jenkins -> job -> #N -> Console Output). "
      "Status lines are printed only on change, so the whole log fits below.")
-code("PASTE THE COMPLETE CONSOLE OUTPUT OF ONE BUILD HERE (select all in Console Output -> copy -> paste;\n"
-     "font Consolas 5.5 pt, keep two columns). It must show: Started by GitHub push, the batch file, dataset\n"
-     "'ready', kernels push, status COMPLETE, GPU COUNT = 2, the gate line, 'model deployed' or 'model rejected',\n"
-     "and 'Finished: SUCCESS'.", size=6.5)
+if CONSOLE.is_file():
+    code(CONSOLE.read_text(encoding="utf-8", errors="replace"), size=5.2, cols=2)
+else:
+    code("CONSOLE OUTPUT NOT AVAILABLE YET (set CONSOLE_LOG to the saved consoleText).", size=6.5)
 shot_pair(("Console Output (top): 'Started by GitHub push', batch upload, kernels push", "console_top.png"),
           ("Console Output (end): gate values, 'model deployed'/'model rejected', SUCCESS", "console_end.png"))
 
@@ -180,12 +190,17 @@ shot_pair(("Console Output (top): 'Started by GitHub push', batch upload, kernel
 doc.add_heading("5. Speedup", level=1)
 para("Values are copied from the metrics.json files written by train.py on Kaggle (first run and a retrain).")
 t = doc.add_table(rows=6, cols=3); t.style = "Table Grid"
+def v(d, k, fmt="{}", dash="____"):
+    return fmt.format(d[k]) if d.get(k) is not None else dash
+eff = f"{M1['speedup'] / 2 * 100:.0f} %" if M1.get("speedup") else "____ %"
 rows = [("Measurement", "Value", "Source"),
-        ("1 epoch on 1 x T4 (70,700 images, batch 64)", "____ s", "first run metrics.json: epoch_time_1gpu_s"),
-        ("1 epoch on 2 x T4 (DDP, batch 2 x 64)", "____ s", "first run metrics.json: epoch_time_2gpu_s"),
-        ("Speedup S = T1 / T2  (parallel efficiency S / 2)", "____ x  (____ %)", "first run metrics.json: speedup"),
-        ("First training: 16 epochs on 2 GPUs + test evaluation", "____ min", "train_minutes / first_run_kaggle_minutes"),
-        ("Retrain: 5 epochs on batch + 30,000 images + evaluation", "____ min", "retrain metrics.json: kaggle_run_minutes")]
+        ("1 epoch on 1 x T4 (70,700 images, batch 64)", v(M1, "epoch_time_1gpu_s", "{} s"), "first run metrics.json: epoch_time_1gpu_s"),
+        ("1 epoch on 2 x T4 (DDP, batch 2 x 64)", v(M1, "epoch_time_2gpu_s", "{} s"), "first run metrics.json: epoch_time_2gpu_s"),
+        ("Speedup S = T1 / T2  (parallel efficiency S / 2)", v(M1, "speedup", "{} x") + f"  ({eff})", "first run metrics.json: speedup"),
+        (f"First training: {M1.get('epochs', '__')} epochs on 2 GPUs + test evaluation  (accuracy {v(M1, 'accuracy')})",
+         v(M1, "train_minutes", "{} min"), "first run metrics.json: train_minutes"),
+        (f"Retrain: {M2.get('retrain_epochs', 5)} epochs on batch + 30,000 images + evaluation  (accuracy {v(M2, 'accuracy')})",
+         v(M2, "retrain_minutes", "{} min"), "retrain metrics.json: retrain_minutes")]
 for i, row in enumerate(rows):
     for j, v in enumerate(row):
         t.cell(i, j).text = v
@@ -194,12 +209,14 @@ for i, row in enumerate(rows):
 for c in t.rows[0].cells: shade(c, "DCE6F2")
 doc.add_paragraph().paragraph_format.space_after = Pt(0)
 para("Discussion. With DDP each GPU processes half of the images per epoch, so the ideal speedup is 2x. The measured "
-     "speedup is lower because (i) every step all-reduces the gradients of ~25.6 M parameters over PCIe (the T4s "
-     "have no NVLink), only partly hidden behind the backward pass; (ii) the 4 shared vCPUs must decode JPEGs for "
-     "both GPUs, so the input pipeline becomes the serial bottleneck at 2 GPUs (Amdahl's law); and (iii) the "
-     "per-epoch barrier and DataLoader start-up are not parallelised. A retrain is several times cheaper than the "
-     "first run because it starts from the converged checkpoint and processes ~31,000 images for 5 epochs instead "
-     "of 70,700 images for 16 epochs (about 7x fewer image passes).")
+     "speedup is lower because (i) every step all-reduces the gradients of ~25.6 M parameters (~51 MB in fp16 "
+     "buckets) between the T4s over PCIe without NVLink/P2P, only partly hidden behind the backward pass; (ii) the "
+     "batch gather from the shared memory-mapped cache and the host-to-device copy are done per process on only 4 "
+     "vCPUs; and (iii) the per-epoch barrier, cuDNN autotuning in the first epoch and the final evaluation are not "
+     "parallelised (Amdahl's law). Decoding the JPEGs once before training (instead of every epoch) was the change "
+     "that made the 2nd GPU useful at all: with on-the-fly decoding one epoch on 1 GPU took 1244 s and was CPU-bound. "
+     "A retrain is several times cheaper than the first run because it starts from the converged checkpoint and "
+     "processes ~30,000 images for 5 epochs instead of 70,700 images for 15-20 epochs.")
 shot_pair(("Kaggle log (first run): GPU COUNT = 2, epoch times, TEST TOP-1 ACCURACY", "kaggle_first_run.png"),
           ("Kaggle versions: run time of the first training vs. a retrain", "kaggle_versions.png"))
 
