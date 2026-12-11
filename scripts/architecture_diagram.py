@@ -12,7 +12,7 @@ def arrow(x1, y1, x2, y2, label="", dy=0.12, color="#333", ls="-"):
     if label: ax.text((x1+x2)/2, (y1+y2)/2 + dy, label, ha="center", fontsize=7.8, color=color, style="italic")
 box(0.2, 4.0, 2.3, 1.9, "GitHub repo", "pdc-a2-fa23-bcs-138\nsplit.py, kaggle/, app/,\nDockerfile, data/\nbatch_01.csv pushed\nby grader", "#e8eefc")
 box(3.4, 3.6, 3.0, 2.3, "Jenkins (EC2 VM :8080)", "Freestyle job, GitHub hook trigger\nCredentials: Kaggle key,\nDocker Hub token\nbuild.sh: find batch -> upload ->\nkernels push -> poll -> output\n-> GATE (new acc > live acc?)", "#fdf0d8")
-box(7.4, 3.6, 4.4, 2.3, "Kaggle (GPU T4 x2)", "train.py  -  PyTorch DDP, 2 processes\nGPU0 | GPU1 (NCCL all-reduce, AMP)\nfirst run: ResNet-50 ImageNet, 16 ep\nretrain: model.pt + batch + 30k imgs, 5 ep\ntop-1 on test.txt -> model.pt, metrics.json", "#e3f4e3")
+box(7.4, 3.6, 4.4, 2.3, "Kaggle (GPU T4 x2)", "train.py  -  PyTorch DDP, 2 processes\nGPU0 | GPU1 (NCCL all-reduce, AMP)\nfirst run: ResNet-50 ImageNet, 20 ep\nretrain: model.pt + batch + 30k imgs, 5 ep\ntop-1 on test.txt -> model.pt, metrics.json", "#e3f4e3")
 box(7.6, 0.35, 4.0, 2.2, "Kaggle datasets", "dansbecker/food-101 (images)\n<user>/fa23-bcs-138-batches\n(batch csv versions)\n<user>/fa23-bcs-138-checkpoint\n(model.pt + metrics.json)", "#eef7ee")
 box(3.6, 0.35, 2.7, 2.2, "Docker Hub (public)", "fa23-bcs-138-food101\n:latest\n:build-N\n(model + metrics.json\nbaked into image)", "#f3e6f7")
 box(0.2, 0.35, 2.4, 2.2, "App (EC2 :80)", "FastAPI + uvicorn\nGET /accuracy\nPOST /predict\n--restart always\n-p 80:8000", "#fbe4e4")

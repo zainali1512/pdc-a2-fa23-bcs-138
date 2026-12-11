@@ -178,7 +178,7 @@ shot_pair(("Local: 21/21 pytest cases passed", "local_pytest.png"),
 # ------------------------------------------------------------------ 4 Console log
 doc.add_heading("4. Console log", level=1)
 para("Console output of one complete build started by a pushed batch (Jenkins -> job -> #N -> Console Output). "
-     "Status lines are printed only on change, so the whole log fits below.")
+     "Status lines are printed only on change; download progress bars and docker layer lines are elided (marked), everything else is verbatim.")
 if CONSOLE.is_file():
     code(CONSOLE.read_text(encoding="utf-8", errors="replace"), size=5.2, cols=2)
 else:
@@ -218,7 +218,7 @@ para("Discussion. With DDP each GPU processes half of the images per epoch, so t
      "A retrain is several times cheaper than the first run because it starts from the converged checkpoint and "
      "processes ~30,000 images for 5 epochs instead of 70,700 images for 15-20 epochs.")
 shot_pair(("Kaggle log (first run): GPU COUNT = 2, epoch times, TEST TOP-1 ACCURACY", "kaggle_first_run.png"),
-          ("Kaggle versions: run time of the first training vs. a retrain", "kaggle_versions.png"))
+          ("Kaggle versions: v3 = first training (54 min), v4 = Jenkins retrain (14 min); v1 failed and v2 was cancelled during debugging", "kaggle_versions.png"))
 
 doc.save(OUT)
 print("saved", OUT, "figures:", n_fig[0])
